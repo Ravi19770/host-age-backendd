@@ -359,15 +359,24 @@ exports.uploadDomain = async (
       const user = await User.findByPk(userId);
 
       if (user) {
-        await createLead({
-          domain: created.domain,
-          name:
-            user.fullName ||
-            user.name ||
-            "Host-Age User",
-          email: user.email || null,
-          phone: user.phone || null,
-        });
+        const bitrixResult = await createLead({
+  domain: created.domain,
+  name:
+    user.fullName ||
+    user.name ||
+    "Host-Age User",
+  email: user.email || null,
+  phone: user.phone || null,
+});
+
+if (bitrixResult?.success && bitrixResult.dealId) {
+  await created.update({
+    cvtpl: {
+      ...(created.get("cvtpl") || {}),
+      bitrixDealId: String(bitrixResult.dealId),
+    },
+  });
+}
       }
     } catch (error) {
       console.error("Bitrix sync failed:", error.message);

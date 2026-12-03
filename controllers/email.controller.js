@@ -1,5 +1,8 @@
 const EmailPage = require("../models/EmailPage");
 
+const Domain = require("../models/domains/domains.model");
+const { updateDealWithEmail } = require("../services/bitrix.service");
+
 // CREATE EMAIL REQUEST
 exports.createEmailPage = async (req, res) => {
     try {
@@ -59,6 +62,40 @@ exports.createEmailPage = async (req, res) => {
                 purpose: purpose || "",
                 status: "pending",
             });
+
+            // Sync business email request to existing Bitrix Deal
+try {
+    const domainRecord = await Domain.findOne({
+        where: {
+            userId: req.user.id,
+            domain: domain.trim().toLowerCase(),
+        },
+    });
+
+    const dealId = domainRecord?.get("cvtpl")?.bitrixDealId;
+
+    if (dealId) {
+        await updateDealWithEmail({
+            dealId,
+            email: emailAddress,
+            emailStatus: "Pending",
+            emailQuota: Number(quota) || 5,
+            domain,
+        });
+
+        console.log("Bitrix email sync successful:", dealId);
+    } else {
+        console.warn(
+            "Bitrix sync skipped: Deal ID not found for",
+            domain
+        );
+    }
+} catch (bitrixError) {
+    console.error(
+        "Bitrix email sync failed:",
+        bitrixError.message
+    );
+}
 
         console.log(
             "✅ EMAIL REQUEST SAVED:",
