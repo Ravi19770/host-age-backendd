@@ -377,21 +377,15 @@ async function uploadWebsiteZipToCvtpl({
 
   if (!domain || !domainId || !userId || !requestId) {
     throw new Error(
-      "ZIP transfer requires domain, domainId, userId and requestId"
+      "domain, domainId, userId and requestId are required"
     );
   }
 
-  const FormData = require("form-data");
-  const form = new FormData();
-
-  form.append("user_id", String(userId));
-  form.append("request_id", String(requestId));
-  form.append("domain", String(domain));
-  form.append("domain_id", String(domainId));
-  form.append("file", fs.createReadStream(zipPath));
-
-  throw new Error(
-    "CVTPL upload endpoint is not configured. Do not submit until the official endpoint is confirmed."
+  throw Object.assign(
+    new Error(
+      "CVTPL ZIP transfer is pending: official provider upload endpoint is not configured."
+    ),
+    { status: 501, code: "CVTPL_ZIP_ENDPOINT_NOT_CONFIGURED" }
   );
 }
 
