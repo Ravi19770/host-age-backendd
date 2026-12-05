@@ -1,15 +1,31 @@
+
 const EmailPage = require("../models/EmailPage");
-
 const Domain = require("../models/domains/domains.model");
-const { updateDealWithEmail } = require("../services/bitrix.service");
 
-// CREATE EMAIL REQUEST
+const {
+    updateDealWithEmail,
+} = require("../services/bitrix.service");
+
+const {
+    submitCvtplEmailRequest,
+} = require("../services/cvtpl.service");
+
+// ========================================
+// CREATE BUSINESS EMAIL REQUEST
+// ========================================
+
 exports.createEmailPage = async (req, res) => {
     try {
         console.log("========== EMAIL REQUEST ==========");
-        console.log("User:", req.user?.id);
-        console.log("Body:", req.body);
-        console.log("===================================");
+
+        const userId = req.user?.id;
+
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication required",
+            });
+        }
 
         const {
             domain,
@@ -19,101 +35,192 @@ exports.createEmailPage = async (req, res) => {
             purpose,
         } = req.body;
 
-        if (!domain) {
+        if (
+            typeof domain !== "string" ||
+            !domain.trim()
+        ) {
             return res.status(400).json({
                 success: false,
                 message: "Domain is required",
             });
         }
 
-        if (!username) {
+        if (
+            typeof username !== "string" ||
+            !/^[a-zA-Z0-9._-]+$/.test(username.trim())
+        ) {
             return res.status(400).json({
                 success: false,
-                message: "Email username is required",
+                message: "Valid email username is required",
             });
         }
 
-        const emailAddress =
-            email ||
-            `${username}@${domain}`;
+        const normalizedDomain = domain.trim().toLowerCase();
+        const normalizedUsername = username.trim();
 
-        const existing =
-            await EmailPage.findOne({
-                where: {
-                    email: emailAddress,
-                },
+        const emailAddress = email
+            ? email.trim().toLowerCase()
+            : `${normalizedUsername}@${normalizedDomain}`;
+
+        if (
+            emailAddress !==
+            `${normalizedUsername}@${normalizedDomain}`.toLowerCase()
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Email address does not match domain and username",
             });
+        }
+
+        const requestedQuota = Number(quota) || 5;
+
+        if (
+            !Number.isFinite(requestedQuota) ||
+            requestedQuota <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid email quota",
+            });
+        }
+
+        // Verify that the domain belongs to this user.
+        const domainRecord = await Domain.findOne({
+            where: {
+                userId,
+                domain: normalizedDomain,
+            },
+        });
+
+        if (!domainRecord) {
+            return res.status(404).json({
+                success: false,
+                message: "Domain not found for this account",
+            });
+        }
+
+        // Check for an existing request.
+        const existing = await EmailPage.findOne({
+            where: {
+                email: emailAddress,
+            },
+        });
 
         if (existing) {
             return res.status(409).json({
                 success: false,
-                message:
-                    "This email request already exists.",
+                message: "This email request already exists.",
+                data: existing,
             });
         }
 
-        const emailRequest =
-            await EmailPage.create({
-                userId: req.user?.id || null,
-                domain,
-                username,
-                email: emailAddress,
-                quota: Number(quota) || 5,
-                purpose: purpose || "",
-                status: "pending",
-            });
-
-            // Sync business email request to existing Bitrix Deal
-try {
-    const domainRecord = await Domain.findOne({
-        where: {
-            userId: req.user.id,
-            domain: domain.trim().toLowerCase(),
-        },
-    });
-
-    const dealId = domainRecord?.get("cvtpl")?.bitrixDealId;
-
-    if (dealId) {
-        await updateDealWithEmail({
-            dealId,
+        // STEP 1: Save the request in Host-Age.
+        const emailRequest = await EmailPage.create({
+            userId,
+            domain: normalizedDomain,
+            username: normalizedUsername,
             email: emailAddress,
-            emailStatus: "Pending",
-            emailQuota: Number(quota) || 5,
-            domain,
+            quota: requestedQuota,
+            purpose: purpose || "Business email",
+            status: "pending",
         });
 
-        console.log("Bitrix email sync successful:", dealId);
-    } else {
-        console.warn(
-            "Bitrix sync skipped: Deal ID not found for",
-            domain
-        );
-    }
-} catch (bitrixError) {
-    console.error(
-        "Bitrix email sync failed:",
-        bitrixError.message
-    );
-}
+        console.log("EMAIL REQUEST SAVED:", {
+            requestId: emailRequest.id,
+            email: emailAddress,
+            domain: normalizedDomain,
+        });
 
-        console.log(
-            "✅ EMAIL REQUEST SAVED:",
-            emailRequest.toJSON()
-        );
+        // STEP 2: Submit the request to CVTPL.
+        let cvtplResult;
 
+        try {
+            cvtplResult = await submitCvtplEmailRequest({
+                userId,
+                domain: normalizedDomain,
+                username: normalizedUsername,
+                email: emailAddress,
+                quota: requestedQuota,
+                purpose: purpose || "Business email",
+                requestId: String(emailRequest.id),
+            });
+
+            console.log("CVTPL EMAIL REQUEST ACCEPTED:", {
+                requestId: emailRequest.id,
+                status: cvtplResult.status,
+            });
+
+        } catch (cvtplError) {
+            console.error("CVTPL EMAIL SUBMISSION FAILED:", {
+                requestId: emailRequest.id,
+                status: cvtplError.status,
+                message: cvtplError.message,
+            });
+
+            // The request is saved locally, but CVTPL
+            // has not confirmed acceptance.
+            return res.status(502).json({
+                success: false,
+                saved: true,
+                cvtplSubmitted: false,
+                message:
+                    "Email request saved, but CVTPL submission failed.",
+                requestId: emailRequest.id,
+                error:
+                    process.env.NODE_ENV === "development"
+                        ? cvtplError.message
+                        : undefined,
+            });
+        }
+
+        // STEP 3: Sync Bitrix independently.
+        try {
+            const cvtplData = domainRecord.get("cvtpl") || {};
+            const dealId = cvtplData.bitrixDealId;
+
+            if (dealId) {
+                await updateDealWithEmail({
+                    dealId,
+                    email: emailAddress,
+                    emailStatus: "Pending",
+                    emailQuota: requestedQuota,
+                    domain: normalizedDomain,
+                });
+
+                console.log(
+                    "BITRIX EMAIL SYNC SUCCESSFUL:",
+                    dealId
+                );
+            } else {
+                console.warn(
+                    "BITRIX SYNC SKIPPED: Deal ID not found"
+                );
+            }
+
+        } catch (bitrixError) {
+            // Bitrix failure must not undo a CVTPL submission.
+            console.error(
+                "BITRIX EMAIL SYNC FAILED:",
+                bitrixError.message
+            );
+        }
+
+        // STEP 4: Respond only after CVTPL accepts.
         return res.status(201).json({
             success: true,
+            saved: true,
+            cvtplSubmitted: true,
+            cvtplStatus: cvtplResult.status,
             message:
-                "Email request submitted successfully",
+                "Email request successfully submitted to CVTPL.",
             data: emailRequest,
         });
 
     } catch (err) {
-        console.error(
-            "❌ CREATE EMAIL REQUEST ERROR:",
-            err
-        );
+        console.error("CREATE EMAIL REQUEST ERROR:", {
+            message: err.message,
+            stack: err.stack,
+        });
 
         return res.status(500).json({
             success: false,
@@ -127,15 +234,15 @@ try {
 };
 
 
+// ========================================
 // GET ALL EMAIL REQUESTS
+// ========================================
+
 exports.getEmailPages = async (req, res) => {
     try {
-        const requests =
-            await EmailPage.findAll({
-                order: [
-                    ["createdAt", "DESC"],
-                ],
-            });
+        const requests = await EmailPage.findAll({
+            order: [["createdAt", "DESC"]],
+        });
 
         return res.status(200).json({
             success: true,
@@ -144,10 +251,7 @@ exports.getEmailPages = async (req, res) => {
         });
 
     } catch (err) {
-        console.error(
-            "❌ GET EMAIL REQUESTS ERROR:",
-            err
-        );
+        console.error("GET EMAIL REQUESTS ERROR:", err.message);
 
         return res.status(500).json({
             success: false,
@@ -157,35 +261,32 @@ exports.getEmailPages = async (req, res) => {
 };
 
 
+// ========================================
 // DELETE EMAIL REQUEST
+// ========================================
+
 exports.deleteEmailPage = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const deleted =
-            await EmailPage.destroy({
-                where: { id },
-            });
+        const deleted = await EmailPage.destroy({
+            where: { id },
+        });
 
         if (!deleted) {
             return res.status(404).json({
                 success: false,
-                message:
-                    "Email request not found",
+                message: "Email request not found",
             });
         }
 
         return res.status(200).json({
             success: true,
-            message:
-                "Email request deleted successfully",
+            message: "Email request deleted successfully",
         });
 
     } catch (err) {
-        console.error(
-            "❌ DELETE EMAIL REQUEST ERROR:",
-            err
-        );
+        console.error("DELETE EMAIL REQUEST ERROR:", err.message);
 
         return res.status(500).json({
             success: false,

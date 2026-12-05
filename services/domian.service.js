@@ -7,11 +7,16 @@ const Domain = require("../models/domains/domains.model");
 const User = require("../models/User");
 
 const crawlWebsite = require("./crawler.js");
-const { validateDomain } = require("../models/domains/domains.validation");
+const {
+  validateDomain,
+} = require("../models/domains/domains.validation");
+
 const detectTechnology = require("../models/domains/technologyDetector");
+
 const {
   moderateContent,
 } = require("../models/domains/contentModeration.service");
+
 const extractText = require("./htmlExtractor");
 const { createLead } = require("./bitrix.service");
 const cvtplService = require("./cvtpl.service");
@@ -24,6 +29,10 @@ const {
 const WEBSITE_STORAGE_DIR =
   process.env.WEBSITE_STORAGE_DIR ||
   path.join(process.cwd(), "storage", "websites");
+
+// ==========================================
+// COMMON HELPERS
+// ==========================================
 
 function createError(message, status = 400) {
   const error = new Error(message);
@@ -40,8 +49,8 @@ function normalizeDomain(domain) {
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, "")
-.replace(/^www\./, "")
-.replace(/\/+$/, "");
+    .replace(/^www\./, "")
+    .replace(/\/+$/, "");
 }
 
 async function moveFile(source, destination) {
@@ -71,13 +80,41 @@ async function removeDirectory(target) {
       force: true,
     });
   } catch (error) {
-    console.error("Storage cleanup failed:", error.message);
+    console.error(
+      "Storage cleanup failed:",
+      error.message
+    );
   }
 }
 
 function getWebsiteDeployment(domainRecord) {
   return domainRecord.get("websiteDeployment") || {};
 }
+
+function getCvtplStatus(response) {
+  const data = response?.data || {};
+  const actualData = data.data || data;
+
+  return {
+    data: actualData,
+    status: String(
+      actualData.status ||
+        actualData.domain?.status ||
+        ""
+    )
+      .trim()
+      .toLowerCase(),
+    domainId:
+      actualData.domain_id ||
+      actualData.domain?.id ||
+      actualData.id ||
+      null,
+  };
+}
+
+// ==========================================
+// UPLOAD DOMAIN
+// ==========================================
 
 exports.uploadDomain = async (
   userId,
@@ -99,11 +136,17 @@ exports.uploadDomain = async (
 
   const cleanDomain = normalizeDomain(domain);
 
-  if (!cleanDomain || !validateDomain(cleanDomain)) {
+  if (
+    !cleanDomain ||
+    !validateDomain(cleanDomain)
+  ) {
     throw createError("Invalid domain format", 400);
   }
 
-  // Check duplicate domain
+  // ==========================================
+  // CHECK DUPLICATE DOMAIN
+  // ==========================================
+
   const existing = await Domain.findOne({
     where: {
       domain: cleanDomain,
@@ -114,8 +157,15 @@ exports.uploadDomain = async (
     throw createError("Domain already exists", 409);
   }
 
+  // ==========================================
+  // UNIQUE OPERATION
+  // ==========================================
+
   const operationId = crypto.randomUUID();
-  const verificationToken = crypto.randomBytes(32).toString("hex");
+
+  const verificationToken = crypto
+    .randomBytes(32)
+    .toString("hex");
 
   const domainStorage = path.join(
     WEBSITE_STORAGE_DIR,
@@ -123,29 +173,43 @@ exports.uploadDomain = async (
     operationId
   );
 
-  const archivePath = path.join(domainStorage, "website.zip");
-  const extractedPath = path.join(domainStorage, "site");
+  const archivePath = path.join(
+    domainStorage,
+    "website.zip"
+  );
+
+  const extractedPath = path.join(
+    domainStorage,
+    "site"
+  );
 
   let created = null;
 
   try {
-    // Create isolated storage directory
+    // ==========================================
+    // CREATE STORAGE
+    // ==========================================
+
     await fs.promises.mkdir(domainStorage, {
       recursive: true,
       mode: 0o750,
     });
 
-    // Move temporary uploaded ZIP into permanent storage
+    // Move uploaded ZIP from temporary storage.
     await moveFile(zipFile.path, archivePath);
 
-    // Extract ZIP with archive safety limits
+    // ==========================================
+    // EXTRACT WEBSITE ZIP
+    // ==========================================
+
     const extraction = await extractWebsiteZip(
       archivePath,
       extractedPath
     );
 
-    // Verify website contains a valid root index.html
-    const indexPath = await validateWebsiteRoot(extractedPath);
+    const indexPath = await validateWebsiteRoot(
+      extractedPath
+    );
 
     const indexHtml = await fs.promises.readFile(
       indexPath,
@@ -154,7 +218,10 @@ exports.uploadDomain = async (
 
     const uploadedText = extractText(indexHtml);
 
-    // Existing live-domain crawl
+    // ==========================================
+    // WEBSITE CRAWLER
+    // ==========================================
+
     let websiteContent = {
       html: "",
       status: "failed",
@@ -163,16 +230,26 @@ exports.uploadDomain = async (
     let technology = {};
 
     try {
-      websiteContent = await crawlWebsite(cleanDomain);
+      websiteContent = await crawlWebsite(
+        cleanDomain
+      );
 
       if (websiteContent?.html) {
-        technology = await detectTechnology(cleanDomain);
+        technology = await detectTechnology(
+          cleanDomain
+        );
       }
     } catch (error) {
-      console.error("Domain crawl failed:", error.message);
+      console.error(
+        "Domain crawl failed:",
+        error.message
+      );
     }
 
-    // Moderate uploaded website's root index.html text
+    // ==========================================
+    // CONTENT MODERATION
+    // ==========================================
+
     const moderationFlags = {
       adult: false,
       hateSpeech: false,
@@ -185,20 +262,24 @@ exports.uploadDomain = async (
       moderateContent(uploadedText) || {}
     );
 
-    const isUnsafe = Object.values(moderationFlags).some(
-      Boolean
-    );
+    const isUnsafe = Object.values(
+      moderationFlags
+    ).some(Boolean);
 
-    const initialStatus = isUnsafe ? "rejected" : "pending";
+    const initialStatus = isUnsafe
+      ? "rejected"
+      : "pending";
 
-    // Create database record
+    // ==========================================
+    // CREATE DOMAIN DATABASE RECORD
+    // ==========================================
+
     created = await Domain.create({
       userId,
       domain: cleanDomain,
       verificationToken,
       verified: false,
       status: initialStatus,
-
       technology,
 
       moderation: {
@@ -214,8 +295,12 @@ exports.uploadDomain = async (
         lastCrawledAt: websiteContent?.html
           ? new Date()
           : null,
-        crawlStatus: websiteContent?.status || "failed",
+
+        crawlStatus:
+          websiteContent?.status || "failed",
+
         score: 0,
+
         issues: isUnsafe
           ? Object.keys(moderationFlags).filter(
               (key) => moderationFlags[key]
@@ -225,23 +310,40 @@ exports.uploadDomain = async (
 
       websiteDeployment: {
         uploadStatus: "uploaded",
+
         originalFileName: path.basename(
           zipFile.originalname || "website.zip"
         ),
+
         fileSize: Number(zipFile.size || 0),
         storagePath: archivePath,
+
         extractionStatus: "completed",
         extractedPath,
+
         deploymentStatus: "not_started",
         deploymentId: operationId,
+
         deployedAt: null,
         lastError: null,
+
         extractedFileCount: extraction.fileCount,
         extractedBytes: extraction.extractedBytes,
+
+        zipTransfer: {
+          status: "not_started",
+          requestId: `host-age-domain-${operationId}`,
+          transferredAt: null,
+          response: null,
+          error: null,
+        },
       },
     });
 
-    // CVTPL domain provisioning
+    // ==========================================
+    // CVTPL DOMAIN PROVISIONING
+    // ==========================================
+
     let cvtplData = {
       provisioned: false,
       status: "pending",
@@ -268,62 +370,80 @@ exports.uploadDomain = async (
           );
         }
 
+        if (
+          typeof cvtplService.createCvtplDomain !==
+          "function"
+        ) {
+          throw new Error(
+            "CVTPL service does not export createCvtplDomain"
+          );
+        }
+
         const user = await User.findByPk(userId);
+
+        const requestId =
+          `host-age-domain-${created.id}`;
 
         const providerResponse =
           await cvtplService.createCvtplDomain({
             userId,
             domain: created.domain,
+
             customer: {
               name:
                 user?.fullName ||
                 user?.name ||
                 "Host-Age Customer",
+
               email: user?.email || null,
             },
+
             type: "addon",
-            requestId: `host-age-domain-${created.id}`,
+            requestId,
           });
 
-        const providerData = providerResponse?.data || {};
+        const {
+          data: actualProviderData,
+          status: providerStatus,
+          domainId: cvtplDomainId,
+        } = getCvtplStatus(providerResponse);
 
-        const providerStatus = String(
-          providerData.status ||
-            providerData.domain?.status ||
-            providerData.data?.status ||
-            ""
-        )
-          .trim()
-          .toLowerCase();
-
-        const active = ["active", "deployed"].includes(
-          providerStatus
-        );
+        const active = [
+          "active",
+          "deployed",
+        ].includes(providerStatus);
 
         cvtplData = {
           provisioned: true,
-          status: active ? providerStatus : "pending",
-          requestId: `host-age-domain-${created.id}`,
-          cvtplDomainId:
-            providerData.domain_id ||
-            providerData.domain?.id ||
-            providerData.id ||
-            null,
+
+          status: active
+            ? providerStatus
+            : "pending",
+
+          requestId,
+          cvtplDomainId,
+
           dns:
-            providerData.dns ||
-            providerData.domain?.dns ||
+            actualProviderData.dns ||
+            actualProviderData.domain?.dns ||
             null,
+
           lastError: null,
           provisionedAt: new Date(),
         };
 
-        hostingStatus = active ? providerStatus : "pending";
+        hostingStatus = active
+          ? providerStatus
+          : "pending";
       } catch (error) {
-        console.error("CVTPL PROVISIONING ERROR:", {
-          domain: created.domain,
-          message: error.message,
-          status: error.status || null,
-        });
+        console.error(
+          "CVTPL PROVISIONING ERROR:",
+          {
+            domain: created.domain,
+            message: error.message,
+            status: error.status || null,
+          }
+        );
 
         cvtplData = {
           ...cvtplData,
@@ -340,47 +460,194 @@ exports.uploadDomain = async (
       cvtpl: cvtplData,
     });
 
-    // Website deployment is not started because
-    // a confirmed CVTPL ZIP deployment API is not available.
-    const deployment = {
-      ...getWebsiteDeployment(created),
-      deploymentStatus: "not_started",
-      lastError: isUnsafe
-        ? "Website rejected by content moderation"
-        : "CVTPL website deployment API is not configured",
-    };
+    // ==========================================
+    // CVTPL WEBSITE ZIP TRANSFER
+    // ==========================================
+
+    let deployment = getWebsiteDeployment(created);
+
+    if (isUnsafe) {
+      deployment = {
+        ...deployment,
+
+        deploymentStatus: "not_started",
+
+        lastError:
+          "Website rejected by content moderation",
+
+        zipTransfer: {
+          ...(deployment.zipTransfer || {}),
+          status: "blocked",
+          error:
+            "Website rejected by content moderation",
+        },
+      };
+    } else if (
+      cvtplData.provisioned &&
+      cvtplData.cvtplDomainId &&
+      ["active", "deployed"].includes(cvtplData.status)
+    ) {
+      try {
+        if (
+          typeof cvtplService.uploadWebsiteZipToCvtpl !==
+          "function"
+        ) {
+          throw new Error(
+            "CVTPL service does not export uploadWebsiteZipToCvtpl"
+          );
+        }
+
+        console.log(
+          "========== HOST-AGE CVTPL ZIP TRANSFER =========="
+        );
+
+        console.log("Domain:", created.domain);
+        console.log(
+          "CVTPL Domain ID:",
+          cvtplData.cvtplDomainId
+        );
+        console.log("ZIP Path:", archivePath);
+
+        const transferResponse =
+          await cvtplService.uploadWebsiteZipToCvtpl({
+            zipPath: archivePath,
+            domain: created.domain,
+            domainId: cvtplData.cvtplDomainId,
+            userId,
+            requestId: cvtplData.requestId,
+          });
+
+        deployment = {
+          ...deployment,
+
+          deploymentStatus: "submitted",
+          lastError: null,
+
+          zipTransfer: {
+            status: "uploaded",
+            requestId: cvtplData.requestId,
+            transferredAt: new Date(),
+
+            response:
+              transferResponse?.data || null,
+
+            error: null,
+          },
+        };
+
+        console.log(
+          "CVTPL ZIP TRANSFER SUCCESS:",
+          created.domain
+        );
+      } catch (error) {
+        console.error(
+          "CVTPL ZIP TRANSFER FAILED:",
+          {
+            domain: created.domain,
+            message: error.message,
+            status: error.status || null,
+            response: error.responseData || null,
+          }
+        );
+
+        deployment = {
+          ...deployment,
+
+          deploymentStatus: "failed",
+          lastError: error.message,
+
+          zipTransfer: {
+            status: "failed",
+            requestId: cvtplData.requestId,
+            transferredAt: null,
+
+            response:
+              error.responseData || null,
+
+            error: error.message,
+          },
+        };
+      }
+    } else {
+      const transferReason =
+        !cvtplData.provisioned
+          ? "CVTPL domain provisioning is not successful"
+          : !cvtplData.cvtplDomainId
+            ? "CVTPL domain ID is not available"
+            : "CVTPL domain is not active yet";
+
+      deployment = {
+        ...deployment,
+
+        deploymentStatus: "not_started",
+        lastError: transferReason,
+
+        zipTransfer: {
+          ...(deployment.zipTransfer || {}),
+
+          status: "pending",
+          requestId: cvtplData.requestId,
+
+          transferredAt: null,
+          response: null,
+          error: transferReason,
+        },
+      };
+    }
 
     await created.update({
       websiteDeployment: deployment,
     });
 
-    // Preserve existing Bitrix lead creation
+    // ==========================================
+    // BITRIX LEAD CREATION
+    // ==========================================
+
     try {
       const user = await User.findByPk(userId);
 
       if (user) {
         const bitrixResult = await createLead({
-  domain: created.domain,
-  name:
-    user.fullName ||
-    user.name ||
-    "Host-Age User",
-  email: user.email || null,
-  phone: user.phone || null,
-});
+          domain: created.domain,
 
-if (bitrixResult?.success && bitrixResult.dealId) {
-  await created.update({
-    cvtpl: {
-      ...(created.get("cvtpl") || {}),
-      bitrixDealId: String(bitrixResult.dealId),
-    },
-  });
-}
+          name:
+            user.fullName ||
+            user.name ||
+            "Host-Age User",
+
+          email: user.email || null,
+          phone: user.phone || null,
+        });
+
+        if (
+          bitrixResult?.success &&
+          bitrixResult.dealId
+        ) {
+          const updatedCvtpl = {
+            ...(created.get("cvtpl") || {}),
+
+            bitrixDealId: String(
+              bitrixResult.dealId
+            ),
+          };
+
+          await created.update({
+            cvtpl: updatedCvtpl,
+          });
+
+          cvtplData = updatedCvtpl;
+        }
       }
     } catch (error) {
-      console.error("Bitrix sync failed:", error.message);
+      console.error(
+        "Bitrix sync failed:",
+        error.message
+      );
     }
+
+    // ==========================================
+    // FINAL RESPONSE
+    // ==========================================
 
     return {
       id: created.id,
@@ -388,15 +655,22 @@ if (bitrixResult?.success && bitrixResult.dealId) {
       domain: created.domain,
       status: created.status,
       hostingStatus,
-      websiteDeployment: getWebsiteDeployment(created),
-      cvtpl: cvtplData,
+
+      websiteDeployment:
+        getWebsiteDeployment(created),
+
+      cvtpl: created.get("cvtpl") || cvtplData,
+
       technology,
       moderation: moderationFlags,
+
       crawlStatus: websiteContent.status,
     };
   } catch (error) {
-    // If the database record exists, preserve the uploaded
-    // website and record the processing error.
+    // ==========================================
+    // ERROR HANDLING
+    // ==========================================
+
     if (created) {
       try {
         const currentDeployment =
@@ -415,7 +689,6 @@ if (bitrixResult?.success && bitrixResult.dealId) {
         );
       }
     } else {
-      // No database record was created, so remove partial files.
       await removeDirectory(domainStorage);
     }
 

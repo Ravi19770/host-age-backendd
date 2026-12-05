@@ -152,6 +152,69 @@ const createCvtplDomain = async ({
     });
 };
 
+
+/**
+ * Submit a business email account request to CVTPL.
+ *
+ * Uses the saved Host-Age email request UUID as the
+ * idempotency/request identifier.
+ *
+ * CVTPL_EMAIL_REQUEST_PATH must be configured using
+ * the endpoint confirmed by CVTPL.
+ */
+const submitCvtplEmailRequest = async ({
+    userId,
+    domain,
+    username,
+    email,
+    quota,
+    purpose,
+    requestId,
+}) => {
+    if (!CVTPL_API_KEY) {
+        throw new Error("CVTPL_API_KEY is not configured");
+    }
+
+    if (!userId || !domain || !username || !email || !requestId) {
+        throw new Error(
+            "userId, domain, username, email and requestId are required"
+        );
+    }
+
+    const endpoint = process.env.CVTPL_EMAIL_REQUEST_PATH;
+
+    if (
+        !endpoint ||
+        !endpoint.startsWith("/") ||
+        endpoint.startsWith("//") ||
+        endpoint.includes("..")
+    ) {
+        throw new Error(
+            "Valid CVTPL_EMAIL_REQUEST_PATH is not configured"
+        );
+    }
+
+    const payload = {
+        user_id: String(userId),
+        request_id: String(requestId),
+        domain: domain.trim().toLowerCase(),
+        username: username.trim(),
+        email: email.trim().toLowerCase(),
+        quota: Number(quota) || 5,
+        purpose: purpose || "Business email",
+    };
+
+    return request({
+        method: "POST",
+        url: endpoint,
+        data: payload,
+        headers: {
+            "Idempotency-Key": String(requestId),
+        },
+    });
+};
+
+
 /**
  * Get domains registered through CVTPL.
  */
@@ -312,14 +375,52 @@ async function getDomainOperationV2({
   return response.data;
 }
 
-module.exports = {
-  // Preserve your existing V1 exports here:
-  cvtplClient,
-  request,
-  createCvtplDomain,
-  getCvtplDomains,
 
-  // V2 additions:
-  submitDomainV2,
-  getDomainOperationV2,
+/**
+ * CVTPL website ZIP transfer.
+ *
+ * This integration must not report success until CVTPL
+ * confirms receipt of the ZIP file.
+ *
+ * The actual upload endpoint must be supplied by CVTPL.
+ */
+async function uploadWebsiteZipToCvtpl({
+  zipPath,
+  domain,
+  domainId,
+  userId,
+  requestId,
+}) {
+  if (!CVTPL_API_KEY) {
+    throw new Error("CVTPL_API_KEY is not configured");
+  }
+
+  if (!zipPath || !fs.existsSync(zipPath)) {
+    throw new Error("Website ZIP file does not exist");
+  }
+
+  if (!domain || !domainId || !userId || !requestId) {
+    throw new Error(
+      "ZIP transfer requires domain, domainId, userId and requestId"
+    );
+  }
+
+  // Do not invent a provider endpoint.
+  throw Object.assign(
+    new Error(
+      "CVTPL website ZIP upload endpoint is not configured. Domain provisioning is available, but ZIP transfer is not yet enabled."
+    ),
+    { status: 501 }
+  );
+}
+
+module.exports = {
+    cvtplClient,
+    request,
+    createCvtplDomain,
+    getCvtplDomains,
+    submitCvtplEmailRequest,
+    submitDomainV2,
+    getDomainOperationV2,
+    uploadWebsiteZipToCvtpl,
 };

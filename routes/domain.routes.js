@@ -1,3 +1,4 @@
+
 const express = require("express");
 const router = express.Router();
 const multer = require("multer");
@@ -7,13 +8,8 @@ const crypto = require("crypto");
 
 const authMiddleware = require("../middleware/Auth.js");
 
-const {
-  uploadDomain,
-} = require("../controllers/domain.controller");
-
-const {
-  verifyDns,
-} = require("../controllers/dns.controller");
+const { uploadDomain } = require("../controllers/domain.controller");
+const { verifyDns } = require("../controllers/dns.controller");
 
 const UPLOAD_DIR = path.join(
   process.cwd(),
@@ -67,32 +63,27 @@ const upload = multer({
 
 function handleWebsiteUpload(req, res, next) {
   upload.single("websiteFile")(req, res, (error) => {
-    if (!error) {
-      return next();
-    }
+    if (error) {
+      if (error instanceof multer.MulterError) {
+        const status =
+          error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
 
-    if (req.file?.path) {
-      fs.promises.unlink(req.file.path).catch(() => {});
-    }
-
-    if (error instanceof multer.MulterError) {
-      if (error.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({
+        return res.status(status).json({
           success: false,
-          message: "Website ZIP must not exceed 1GB",
+          message:
+            error.code === "LIMIT_FILE_SIZE"
+              ? "Website ZIP exceeds the maximum allowed size"
+              : error.message,
         });
       }
 
       return res.status(400).json({
         success: false,
-        message: error.message,
+        message: error.message || "Website upload failed",
       });
     }
 
-    return res.status(400).json({
-      success: false,
-      message: error.message || "Website upload failed",
-    });
+    next();
   });
 }
 
