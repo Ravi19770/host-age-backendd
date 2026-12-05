@@ -371,11 +371,11 @@ exports.uploadDomain = async (
         }
 
         if (
-          typeof cvtplService.createCvtplDomain !==
+          typeof cvtplService.submitDomainV2 !==
           "function"
         ) {
           throw new Error(
-            "CVTPL service does not export createCvtplDomain"
+            "CVTPL service does not export submitDomainV2"
           );
         }
 
@@ -385,56 +385,30 @@ exports.uploadDomain = async (
           `host-age-domain-${created.id}`;
 
         const providerResponse =
-          await cvtplService.createCvtplDomain({
+          await cvtplService.submitDomainV2({
             userId,
             domain: created.domain,
-
-            customer: {
-              name:
-                user?.fullName ||
-                user?.name ||
-                "Host-Age Customer",
-
-              email: user?.email || null,
-            },
-
             type: "addon",
             requestId,
           });
 
-        const {
-          data: actualProviderData,
-          status: providerStatus,
-          domainId: cvtplDomainId,
-        } = getCvtplStatus(providerResponse);
-
-        const active = [
-          "active",
-          "deployed",
-        ].includes(providerStatus);
-
         cvtplData = {
-          provisioned: true,
-
-          status: active
-            ? providerStatus
-            : "pending",
-
+          provisioned: false,
+          status: "queued",
           requestId,
-          cvtplDomainId,
-
-          dns:
-            actualProviderData.dns ||
-            actualProviderData.domain?.dns ||
-            null,
-
+          cvtplDomainId: null,
+          operation: {
+            operationId: providerResponse.operationId,
+            statusUrl: providerResponse.statusUrl,
+            operationToken: providerResponse.operationToken,
+            pollAfterSeconds: providerResponse.pollAfterSeconds,
+          },
+          dns: null,
           lastError: null,
-          provisionedAt: new Date(),
+          provisionedAt: null,
         };
 
-        hostingStatus = active
-          ? providerStatus
-          : "pending";
+        hostingStatus = "pending";
       } catch (error) {
         console.error(
           "CVTPL PROVISIONING ERROR:",

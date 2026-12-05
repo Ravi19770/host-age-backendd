@@ -129,7 +129,7 @@ exports.uploadDomain = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: "Website ZIP uploaded and validated",
+      message: "Website ZIP received and validated by Host-Age. CVTPL deployment is pending.",
       data: {
         id: result.id,
         domain: result.domain,

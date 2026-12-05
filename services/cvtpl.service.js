@@ -16,7 +16,7 @@ if (!CVTPL_API_KEY) {
 
 const cvtplClient = axios.create({
     baseURL: CVTPL_API_URL,
-    timeout: 30000,
+    timeout: 90000,
     headers: {
         Authorization: `Bearer ${CVTPL_API_KEY || ""}`,
         Accept: "application/json",
@@ -36,9 +36,7 @@ const request = async ({
     headers = {},
 }) => {
     if (!CVTPL_API_KEY) {
-        throw new Error(
-            "CVTPL_API_KEY is not configured"
-        );
+        throw new Error("CVTPL_API_KEY is not configured");
     }
 
     try {
@@ -62,9 +60,9 @@ const request = async ({
             method,
             url,
             status,
-            message:
-                error.response?.data?.message ||
-                error.message,
+            message: error.message,
+            responseData: error.response?.data || null,
+            errorCode: error.code || null,
         });
 
         const apiError = new Error(
@@ -74,7 +72,6 @@ const request = async ({
 
         apiError.status = status || 502;
         apiError.responseData = error.response?.data;
-
         throw apiError;
     }
 };
@@ -163,55 +160,33 @@ const createCvtplDomain = async ({
  * the endpoint confirmed by CVTPL.
  */
 const submitCvtplEmailRequest = async ({
-    userId,
-    domain,
-    username,
-    email,
-    quota,
-    purpose,
-    requestId,
+  userId,
+  domain,
+  username,
+  requestId,
 }) => {
-    if (!CVTPL_API_KEY) {
-        throw new Error("CVTPL_API_KEY is not configured");
-    }
+  if (!CVTPL_API_KEY) {
+    throw new Error("CVTPL_API_KEY is not configured");
+  }
 
-    if (!userId || !domain || !username || !email || !requestId) {
-        throw new Error(
-            "userId, domain, username, email and requestId are required"
-        );
-    }
+  if (!userId || !domain || !username || !requestId) {
+    throw new Error(
+      "userId, domain, username and requestId are required"
+    );
+  }
 
-    const endpoint = process.env.CVTPL_EMAIL_REQUEST_PATH;
-
-    if (
-        !endpoint ||
-        !endpoint.startsWith("/") ||
-        endpoint.startsWith("//") ||
-        endpoint.includes("..")
-    ) {
-        throw new Error(
-            "Valid CVTPL_EMAIL_REQUEST_PATH is not configured"
-        );
-    }
-
-    const payload = {
-        user_id: String(userId),
-        request_id: String(requestId),
+  return request({
+    method: "POST",
+    url: "/emails",
+    data: {
+      user_id: String(userId),
+      request_id: String(requestId),
+      accounts: [{
+        login: username.trim().toLowerCase(),
         domain: domain.trim().toLowerCase(),
-        username: username.trim(),
-        email: email.trim().toLowerCase(),
-        quota: Number(quota) || 5,
-        purpose: purpose || "Business email",
-    };
-
-    return request({
-        method: "POST",
-        url: endpoint,
-        data: payload,
-        headers: {
-            "Idempotency-Key": String(requestId),
-        },
-    });
+      }],
+    },
+  });
 };
 
 
@@ -384,6 +359,7 @@ async function getDomainOperationV2({
  *
  * The actual upload endpoint must be supplied by CVTPL.
  */
+
 async function uploadWebsiteZipToCvtpl({
   zipPath,
   domain,
@@ -405,12 +381,17 @@ async function uploadWebsiteZipToCvtpl({
     );
   }
 
-  // Do not invent a provider endpoint.
-  throw Object.assign(
-    new Error(
-      "CVTPL website ZIP upload endpoint is not configured. Domain provisioning is available, but ZIP transfer is not yet enabled."
-    ),
-    { status: 501 }
+  const FormData = require("form-data");
+  const form = new FormData();
+
+  form.append("user_id", String(userId));
+  form.append("request_id", String(requestId));
+  form.append("domain", String(domain));
+  form.append("domain_id", String(domainId));
+  form.append("file", fs.createReadStream(zipPath));
+
+  throw new Error(
+    "CVTPL upload endpoint is not configured. Do not submit until the official endpoint is confirmed."
   );
 }
 

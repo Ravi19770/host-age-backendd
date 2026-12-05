@@ -51,7 +51,7 @@ const { createLead } = require("./services/bitrix.service.js");
 const {  sendOTPEmail,  sendResetPasswordEmail,} = require("./services/emailServices");
 
 const app = express();
-
+app.set("trust proxy", 1);
 
 /* ================= MIDDLEWARE ================= */
 
@@ -96,6 +96,7 @@ app.use(
     allowedHeaders: [
       "Content-Type",
       "Authorization",
+      "X-Requested-With",
     ],
 
     optionsSuccessStatus: 204,
