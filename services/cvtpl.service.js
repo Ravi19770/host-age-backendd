@@ -375,18 +375,35 @@ async function uploadWebsiteZipToCvtpl({
     throw new Error("Website ZIP file does not exist");
   }
 
-  if (!domain || !domainId || !userId || !requestId) {
-    throw new Error(
-      "domain, domainId, userId and requestId are required"
-    );
+  if (!userId || !requestId) {
+    throw new Error("userId and requestId are required");
   }
 
-  throw Object.assign(
-    new Error(
-      "CVTPL ZIP transfer is pending: official provider upload endpoint is not configured."
-    ),
-    { status: 501, code: "CVTPL_ZIP_ENDPOINT_NOT_CONFIGURED" }
-  );
+  const FormData = require("form-data");
+  const path = require("path");
+  const form = new FormData();
+
+  form.append("user_id", String(userId));
+  form.append("request_id", String(requestId));
+
+  if (domain) {
+    form.append("domain", String(domain).trim().toLowerCase());
+  }
+
+  form.append("file", fs.createReadStream(zipPath), {
+    filename: path.basename(zipPath),
+    contentType: "application/zip",
+  });
+
+  return request({
+    method: "POST",
+    url: "/websites",
+    data: form,
+    headers: {
+      ...form.getHeaders(),
+      Accept: "application/json",
+    },
+  });
 }
 
 module.exports = {

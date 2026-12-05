@@ -364,6 +364,8 @@ exports.uploadDomain = async (
       hostingStatus = "failed";
     } else {
       try {
+        const user = await User.findByPk(userId);
+
         if (!process.env.CVTPL_API_KEY) {
           throw new Error(
             "CVTPL_API_KEY is not configured"
@@ -371,44 +373,59 @@ exports.uploadDomain = async (
         }
 
         if (
-          typeof cvtplService.submitDomainV2 !==
-          "function"
+          typeof cvtplService.createCvtplDomain !== "function"
         ) {
           throw new Error(
-            "CVTPL service does not export submitDomainV2"
+            "CVTPL service does not export createCvtplDomain"
           );
         }
 
-        const user = await User.findByPk(userId);
-
         const requestId =
+          cvtplData.requestId ||
           `host-age-domain-${created.id}`;
 
         const providerResponse =
-          await cvtplService.submitDomainV2({
+          await cvtplService.createCvtplDomain({
             userId,
             domain: created.domain,
+            customer: {
+              name:
+                user?.fullName ||
+                user?.name ||
+                "Host-Age Customer",
+              email: user?.email || null,
+            },
             type: "addon",
             requestId,
           });
 
+        const {
+          data: actualProviderData,
+          status: providerStatus,
+          domainId: cvtplDomainId,
+        } = getCvtplStatus(providerResponse);
+
+        const active = [
+          "active",
+          "deployed",
+        ].includes(providerStatus);
+
         cvtplData = {
-          provisioned: false,
-          status: "queued",
+          provisioned: true,
+          status: active ? providerStatus : "pending",
           requestId,
-          cvtplDomainId: null,
-          operation: {
-            operationId: providerResponse.operationId,
-            statusUrl: providerResponse.statusUrl,
-            operationToken: providerResponse.operationToken,
-            pollAfterSeconds: providerResponse.pollAfterSeconds,
-          },
-          dns: null,
+          cvtplDomainId,
+          dns:
+            actualProviderData.dns ||
+            actualProviderData.domain?.dns ||
+            null,
           lastError: null,
-          provisionedAt: null,
+          provisionedAt: new Date(),
         };
 
-        hostingStatus = "pending";
+        hostingStatus = active
+          ? providerStatus
+          : "pending";
       } catch (error) {
         console.error(
           "CVTPL PROVISIONING ERROR:",
@@ -498,7 +515,7 @@ exports.uploadDomain = async (
           lastError: null,
 
           zipTransfer: {
-            status: "uploaded",
+            status: "submitted",
             requestId: cvtplData.requestId,
             transferredAt: new Date(),
 
