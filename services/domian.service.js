@@ -153,8 +153,8 @@ exports.uploadDomain = async (
     },
   });
 
-  if (existing) {
-    throw createError("Domain already exists", 409);
+ if (existing && String(existing.userId) !== String(userId)) {
+  throw createError("Domain already belongs to another user", 409);
   }
 
   // ==========================================
@@ -271,15 +271,11 @@ exports.uploadDomain = async (
       : "pending";
 
     // ==========================================
-    // CREATE DOMAIN DATABASE RECORD
+    // ==========================================
+    // CREATE OR UPDATE DOMAIN DATABASE RECORD
     // ==========================================
 
-    created = await Domain.create({
-      userId,
-      domain: cleanDomain,
-      verificationToken,
-      verified: false,
-      status: initialStatus,
+    const domainRecordData = {
       technology,
 
       moderation: {
@@ -295,12 +291,8 @@ exports.uploadDomain = async (
         lastCrawledAt: websiteContent?.html
           ? new Date()
           : null,
-
-        crawlStatus:
-          websiteContent?.status || "failed",
-
+        crawlStatus: websiteContent?.status || "failed",
         score: 0,
-
         issues: isUnsafe
           ? Object.keys(moderationFlags).filter(
               (key) => moderationFlags[key]
@@ -310,94 +302,122 @@ exports.uploadDomain = async (
 
       websiteDeployment: {
         uploadStatus: "uploaded",
-
         originalFileName: path.basename(
           zipFile.originalname || "website.zip"
         ),
-
         fileSize: Number(zipFile.size || 0),
         storagePath: archivePath,
-
         extractionStatus: "completed",
         extractedPath,
-
         deploymentStatus: "not_started",
         deploymentId: operationId,
-
         deployedAt: null,
         lastError: null,
-
         extractedFileCount: extraction.fileCount,
         extractedBytes: extraction.extractedBytes,
-
         zipTransfer: {
           status: "not_started",
-          requestId: `host-age-domain-${operationId}`,
+          requestId: `host-age-website-${operationId}`,
           transferredAt: null,
           response: null,
           error: null,
         },
       },
-    });
+    };
+
+    if (existing) {
+      if (String(existing.userId) !== String(userId)) {
+        throw createError(
+          "Domain already belongs to another user",
+          409
+        );
+      }
+
+      created = await existing.update(domainRecordData);
+    } else {
+      created = await Domain.create({
+        userId,
+        domain: cleanDomain,
+        verificationToken,
+        verified: false,
+        status: initialStatus,
+        ...domainRecordData,
+      });
+    }
 
     // ==========================================
     // CVTPL DOMAIN PROVISIONING
     // ==========================================
 
-    let cvtplData = {
-      provisioned: false,
-      status: "pending",
-      requestId: `host-age-domain-${created.id}`,
-      cvtplDomainId: null,
-      dns: null,
-      lastError: null,
-      provisionedAt: null,
-    };
+    const savedCvtpl = existing
+      ? (existing.get("cvtpl") || {})
+      : {};
 
-    let hostingStatus = "pending";
+    let cvtplData = existing
+      ? {
+          provisioned: false,
+          status: "pending",
+          requestId: `host-age-domain-${created.id}`,
+          cvtplDomainId: null,
+          dns: null,
+          lastError: null,
+          provisionedAt: null,
+          ...savedCvtpl,
+        }
+      : {
+          provisioned: false,
+          status: "pending",
+          requestId: `host-age-domain-${created.id}`,
+          cvtplDomainId: null,
+          dns: null,
+          lastError: null,
+          provisionedAt: null,
+        };
+
+    let hostingStatus = ["active", "deployed"].includes(
+      String(cvtplData.status || "").toLowerCase()
+    )
+      ? cvtplData.status
+      : cvtplData.status === "failed"
+        ? "failed"
+        : "pending";
 
     if (isUnsafe) {
-      cvtplData.status = "blocked";
-      cvtplData.lastError =
-        "Domain rejected by content moderation";
-
+      cvtplData = {
+        ...cvtplData,
+        status: "blocked",
+        lastError: "Domain rejected by content moderation",
+      };
       hostingStatus = "failed";
-    } else {
+    } else if (!existing) {
       try {
         const user = await User.findByPk(userId);
 
         if (!process.env.CVTPL_API_KEY) {
-          throw new Error(
-            "CVTPL_API_KEY is not configured"
-          );
+          throw new Error("CVTPL_API_KEY is not configured");
         }
 
-        if (
-          typeof cvtplService.createCvtplDomain !== "function"
-        ) {
+        if (typeof cvtplService.createCvtplDomain !== "function") {
           throw new Error(
             "CVTPL service does not export createCvtplDomain"
           );
         }
 
-        const requestId =
-          cvtplData.requestId ||
-          `host-age-domain-${created.id}`;
+        const requestId = cvtplData.requestId;
 
-        const providerResponse =
-          await cvtplService.createCvtplDomain({
-            userId,
-            domain: created.domain,
-            customer: {
-              name:
-                user?.fullName ||
-                user?.name ||
-                "Host-Age Customer",
-              email: user?.email || null,
-            },
-            type: "addon",
-            requestId,
-          });
+        const providerResponse = await cvtplService.createCvtplDomain({
+          userId,
+          domain: created.domain,
+          customer: {
+            name:
+              user?.fullName ||
+              user?.name ||
+              "Host-Age Customer",
+            email: user?.email || null,
+          },
+          type: "addon",
+          requestId,
+        });
 
         const {
           data: actualProviderData,
@@ -405,10 +425,7 @@ exports.uploadDomain = async (
           domainId: cvtplDomainId,
         } = getCvtplStatus(providerResponse);
 
-        const active = [
-          "active",
-          "deployed",
-        ].includes(providerStatus);
+        const active = ["active", "deployed"].includes(providerStatus);
 
         cvtplData = {
           provisioned: true,
@@ -423,18 +440,13 @@ exports.uploadDomain = async (
           provisionedAt: new Date(),
         };
 
-        hostingStatus = active
-          ? providerStatus
-          : "pending";
+        hostingStatus = active ? providerStatus : "pending";
       } catch (error) {
-        console.error(
-          "CVTPL PROVISIONING ERROR:",
-          {
-            domain: created.domain,
-            message: error.message,
-            status: error.status || null,
-          }
-        );
+        console.error("CVTPL PROVISIONING ERROR:", {
+          domain: created.domain,
+          message: error.message,
+          status: error.status || null,
+        });
 
         cvtplData = {
           ...cvtplData,
@@ -445,6 +457,17 @@ exports.uploadDomain = async (
 
         hostingStatus = "failed";
       }
+    } else if (
+      !cvtplData.provisioned ||
+      !["active", "deployed"].includes(
+        String(cvtplData.status || "").toLowerCase()
+      )
+    ) {
+      console.warn(
+        "Existing domain CVTPL status needs reconciliation; skipping duplicate provisioning:",
+        created.domain,
+        cvtplData.status
+      );
     }
 
     await created.update({
@@ -456,6 +479,9 @@ exports.uploadDomain = async (
     // ==========================================
 
     let deployment = getWebsiteDeployment(created);
+    const zipRequestId =
+      deployment.zipTransfer?.requestId ||
+      `host-age-website-${operationId}`;
 
     if (isUnsafe) {
       deployment = {
@@ -475,8 +501,9 @@ exports.uploadDomain = async (
       };
     } else if (
       cvtplData.provisioned &&
-      cvtplData.cvtplDomainId &&
-      ["active", "deployed"].includes(cvtplData.status)
+      ["active", "deployed"].includes(
+        String(cvtplData.status || "").toLowerCase()
+      )
     ) {
       try {
         if (
@@ -505,7 +532,7 @@ exports.uploadDomain = async (
             domain: created.domain,
             domainId: cvtplData.cvtplDomainId,
             userId,
-            requestId: cvtplData.requestId,
+            requestId: zipRequestId,
           });
 
         deployment = {
@@ -516,7 +543,7 @@ exports.uploadDomain = async (
 
           zipTransfer: {
             status: "submitted",
-            requestId: cvtplData.requestId,
+            requestId: zipRequestId,
             transferredAt: new Date(),
 
             response:
@@ -549,7 +576,7 @@ exports.uploadDomain = async (
 
           zipTransfer: {
             status: "failed",
-            requestId: cvtplData.requestId,
+            requestId: zipRequestId,
             transferredAt: null,
 
             response:
@@ -563,9 +590,7 @@ exports.uploadDomain = async (
       const transferReason =
         !cvtplData.provisioned
           ? "CVTPL domain provisioning is not successful"
-          : !cvtplData.cvtplDomainId
-            ? "CVTPL domain ID is not available"
-            : "CVTPL domain is not active yet";
+          : "CVTPL domain is not active yet";
 
       deployment = {
         ...deployment,
@@ -577,7 +602,7 @@ exports.uploadDomain = async (
           ...(deployment.zipTransfer || {}),
 
           status: "pending",
-          requestId: cvtplData.requestId,
+          requestId: zipRequestId,
 
           transferredAt: null,
           response: null,

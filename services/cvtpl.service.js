@@ -46,6 +46,8 @@ const request = async ({
             data,
             params,
             headers,
+
+
         });
 
         return {
@@ -164,6 +166,7 @@ const submitCvtplEmailRequest = async ({
   domain,
   username,
   requestId,
+  quota,
 }) => {
   if (!CVTPL_API_KEY) {
     throw new Error("CVTPL_API_KEY is not configured");
@@ -184,6 +187,7 @@ const submitCvtplEmailRequest = async ({
       accounts: [{
         login: username.trim().toLowerCase(),
         domain: domain.trim().toLowerCase(),
+  ...(quota ? { quota: Number(quota) } : {}),
       }],
     },
   });
