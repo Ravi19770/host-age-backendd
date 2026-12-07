@@ -391,58 +391,50 @@ exports.uploadDomain = async (
       hostingStatus = "failed";
     } else if (!existing) {
       try {
-        const user = await User.findByPk(userId);
-
         if (!process.env.CVTPL_API_KEY) {
           throw new Error("CVTPL_API_KEY is not configured");
         }
 
-        if (typeof cvtplService.createCvtplDomain !== "function") {
-          throw new Error(
-            "CVTPL service does not export createCvtplDomain"
-          );
+        if (typeof cvtplService.submitDomainV2 !== "function") {
+          throw new Error("CVTPL V2 submit function is unavailable");
         }
 
         const requestId = cvtplData.requestId;
 
-        const providerResponse = await cvtplService.createCvtplDomain({
+        // V2 returns 202 when CVTPL accepts the asynchronous operation.
+        const operation = await cvtplService.submitDomainV2({
           userId,
           domain: created.domain,
-          customer: {
-            name:
-              user?.fullName ||
-              user?.name ||
-              "Host-Age Customer",
-            email: user?.email || null,
-          },
           type: "addon",
           requestId,
         });
 
-        const {
-          data: actualProviderData,
-          status: providerStatus,
-          domainId: cvtplDomainId,
-        } = getCvtplStatus(providerResponse);
-
-        const active = ["active", "deployed"].includes(providerStatus);
-
         cvtplData = {
-          provisioned: true,
-          status: active ? providerStatus : "pending",
+          ...cvtplData,
+          provisioned: false,
+          status: "queued",
           requestId,
-          cvtplDomainId,
-          dns:
-            actualProviderData.dns ||
-            actualProviderData.domain?.dns ||
-            null,
+          cvtplDomainId: null,
+          operationId: operation.operationId,
+          statusUrl: operation.statusUrl,
+          encryptedOperationToken:
+            require("../utils/cvtplTokenCrypto").encryptToken(
+              operation.operationToken
+            ),
+          pollAfterSeconds: operation.pollAfterSeconds,
           lastError: null,
-          provisionedAt: new Date(),
+          submittedAt: new Date(),
         };
 
-        hostingStatus = active ? providerStatus : "pending";
+        hostingStatus = "pending";
+
+        console.log("CVTPL V2 DOMAIN OPERATION ACCEPTED:", {
+          domain: created.domain,
+          operationId: operation.operationId,
+          providerStatus: operation.providerStatus,
+        });
       } catch (error) {
-        console.error("CVTPL PROVISIONING ERROR:", {
+        console.error("CVTPL V2 PROVISIONING SUBMISSION FAILED:", {
           domain: created.domain,
           message: error.message,
           status: error.status || null,
