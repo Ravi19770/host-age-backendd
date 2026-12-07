@@ -1623,6 +1623,8 @@ router.post("/cvtpl/provision/:domainId", async (req, res) => {
  */
 router.get("/cvtpl/operation/:domainId", async (req, res) => {
   try {
+    const Domain = require("../models/domains/domains.model");
+
     const domain = await Domain.findByPk(req.params.domainId);
 
     if (!domain) {
@@ -1634,17 +1636,14 @@ router.get("/cvtpl/operation/:domainId", async (req, res) => {
 
     const current = domain.cvtpl || {};
 
-    if (!current.operationId || !current.statusUrl) {
+    if (
+      !current.operationId ||
+      !current.statusUrl ||
+      !current.encryptedOperationToken
+    ) {
       return res.status(409).json({
         success: false,
-        message: "No CVTPL operation is recorded for this domain",
-      });
-    }
-
-    if (!current.encryptedOperationToken) {
-      return res.status(409).json({
-        success: false,
-        message: "Operation token is unavailable; status cannot be checked",
+        message: "CVTPL operation details are incomplete",
       });
     }
 
@@ -1654,46 +1653,186 @@ router.get("/cvtpl/operation/:domainId", async (req, res) => {
       current.encryptedOperationToken
     );
 
-    const result = await cvtplService.getDomainOperationV2({
+    const snapshot = await cvtplService.getDomainOperationV2({
       statusUrl: current.statusUrl,
       operationToken,
     });
 
-    /*
-     * Do not guess the provider's terminal status names.
-     * Until its documented response contract is mapped,
-     * store the response as pending and do not mark provisioned.
-     */
-    const updated = {
+    const provider = snapshot?.data || snapshot || {};
+    const operationStatus = String(
+      provider.status || ""
+    ).trim().toLowerCase();
+
+    const providerDomain = provider.result?.domain || {};
+    const providerDns =
+      provider.result?.dns || provider.dns || current.dns || null;
+
+    let nextCvtpl = {
       ...current,
-      provisioned: false,
-      status: "processing",
-      lastCheckedAt: new Date().toISOString(),
+      operationStatus,
+      providerStatusSnapshot: snapshot,
+      lastCheckedAt: new Date(),
       lastError: null,
-      providerStatusSnapshot: result,
+      dns: providerDns,
     };
 
-    await domain.update({ cvtpl: updated });
+    if (operationStatus === "completed") {
+      const domainStatus = String(
+        providerDomain.status || ""
+      ).trim().toLowerCase();
+
+      if (domainStatus === "active") {
+        nextCvtpl = {
+          ...nextCvtpl,
+          status: "active",
+          provisioned: true,
+          cvtplDomainId:
+            providerDomain.id || current.cvtplDomainId || null,
+          provisionedAt: current.provisionedAt || new Date(),
+        };
+      } else {
+        nextCvtpl = {
+          ...nextCvtpl,
+          status: "completed",
+          provisioned: false,
+          cvtplDomainId:
+            providerDomain.id || current.cvtplDomainId || null,
+        };
+      }
+    } else if (
+      ["queued", "processing", "waiting_dns", "failed"].includes(
+        operationStatus
+      )
+    ) {
+      nextCvtpl = {
+        ...nextCvtpl,
+        status: operationStatus,
+        provisioned: false,
+      };
+    } else {
+      nextCvtpl = {
+        ...nextCvtpl,
+        status: "unknown",
+        provisioned: false,
+        lastError: "Unrecognized CVTPL operation status",
+      };
+    }
+
+    let deployment = domain.websiteDeployment || {};
+    let transferMessage = "ZIP transfer not started";
+
+    if (
+      nextCvtpl.provisioned === true &&
+      nextCvtpl.status === "active" &&
+      !["submitted", "processing", "failed", "blocked"].includes(
+        String(deployment.zipTransfer?.status || "").toLowerCase()
+      ) &&
+      deployment.uploadStatus === "uploaded" &&
+      deployment.storagePath
+    ) {
+      const fs = require("fs");
+
+      if (!fs.existsSync(deployment.storagePath)) {
+        deployment = {
+          ...deployment,
+          deploymentStatus: "failed",
+          lastError: "Stored website ZIP file is missing",
+          zipTransfer: {
+            ...(deployment.zipTransfer || {}),
+            status: "failed",
+            error: "Stored website ZIP file is missing",
+          },
+        };
+
+        transferMessage = "Stored website ZIP file is missing";
+      } else {
+        try {
+          const zipRequestId =
+            deployment.zipTransfer?.requestId ||
+            `host-age-website-${deployment.deploymentId}`;
+
+          const transferResponse =
+            await cvtplService.uploadWebsiteZipToCvtpl({
+              zipPath: deployment.storagePath,
+              domain: domain.domain,
+              domainId: nextCvtpl.cvtplDomainId,
+              userId: domain.userId,
+              requestId: zipRequestId,
+            });
+
+          deployment = {
+            ...deployment,
+            deploymentStatus: "submitted",
+            lastError: null,
+            zipTransfer: {
+              ...(deployment.zipTransfer || {}),
+              status: "submitted",
+              requestId: zipRequestId,
+              transferredAt: new Date(),
+              response: transferResponse?.data || null,
+              error: null,
+            },
+          };
+
+          transferMessage = "Website ZIP accepted by CVTPL";
+        } catch (error) {
+          console.error("CVTPL ZIP TRANSFER FAILED:", {
+            domain: domain.domain,
+            message: error.message,
+            status: error.response?.status || error.status || null,
+          });
+
+          deployment = {
+            ...deployment,
+            deploymentStatus: "failed",
+            lastError: error.message,
+            zipTransfer: {
+              ...(deployment.zipTransfer || {}),
+              status: "failed",
+              error: error.message,
+              response: error.response?.data || null,
+            },
+          };
+
+          transferMessage = "CVTPL ZIP transfer failed";
+        }
+      }
+    } else if (nextCvtpl.status === "waiting_dns") {
+      transferMessage = "Waiting for DNS configuration";
+    } else if (!nextCvtpl.provisioned) {
+      transferMessage = "Waiting for CVTPL domain provisioning";
+    } else if (
+      ["submitted", "failed", "blocked"].includes(
+        String(deployment.zipTransfer?.status || "").toLowerCase()
+      )
+    ) {
+      transferMessage = `ZIP transfer status: ${deployment.zipTransfer.status}`;
+    }
+
+    await domain.update({
+      cvtpl: nextCvtpl,
+      websiteDeployment: deployment,
+      status: nextCvtpl.provisioned ? "active" : domain.status,
+    });
 
     return res.status(200).json({
       success: true,
-      status: updated.status,
-      provisioned: false,
-      message:
-        "Provider status fetched. Final status mapping is required before confirming provisioning.",
-      domainId: domain.id,
-      operationId: current.operationId,
-      lastCheckedAt: updated.lastCheckedAt,
+      domain: domain.domain,
+      operationStatus,
+      provisioned: nextCvtpl.provisioned,
+      cvtplStatus: nextCvtpl.status,
+      cvtplDomainId: nextCvtpl.cvtplDomainId,
+      dns: nextCvtpl.dns,
+      zipTransfer: deployment.zipTransfer || null,
+      message: transferMessage,
     });
   } catch (error) {
-    console.error("CVTPL OPERATION STATUS ERROR:", {
-      status: error.status,
-      message: error.message,
-    });
+    console.error("CVTPL OPERATION STATUS ERROR:", error);
 
-    return res.status(error.status || 502).json({
+    return res.status(502).json({
       success: false,
-      message: "Unable to fetch CVTPL operation status",
+      message: "Unable to retrieve CVTPL operation status",
+      error: error.message,
     });
   }
 });
