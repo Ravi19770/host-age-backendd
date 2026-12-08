@@ -30,6 +30,7 @@ const ticketRoutes = require("./routes/ticket/ticket.routes.js");
 
 
 const { sequelize, connectDB } = require("./config/db");
+const { startCvtplProvisioningJob } = require("./jobs/cvtplProvisioning.job.js");
 const User = require("./models/User");
 const Domain = require("./models/domains/domains.model.js");
 const multer = require("multer");
@@ -1042,6 +1043,8 @@ async function startServer() {
     console.log("✅ PostgreSQL Connected Successfully");
 
     startDnsVerificationJob();
+
+    startCvtplProvisioningJob();
 
     // ================= DATABASE SYNC =================
 
