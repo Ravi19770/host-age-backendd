@@ -491,114 +491,21 @@ exports.uploadDomain = async (
             "Website rejected by content moderation",
         },
       };
-    } else if (
-      cvtplData.provisioned &&
-      ["active", "deployed"].includes(
-        String(cvtplData.status || "").toLowerCase()
-      )
-    ) {
-      try {
-        if (
-          typeof cvtplService.uploadWebsiteZipToCvtpl !==
-          "function"
-        ) {
-          throw new Error(
-            "CVTPL service does not export uploadWebsiteZipToCvtpl"
-          );
-        }
-
-        console.log(
-          "========== HOST-AGE CVTPL ZIP TRANSFER =========="
-        );
-
-        console.log("Domain:", created.domain);
-        console.log(
-          "CVTPL Domain ID:",
-          cvtplData.cvtplDomainId
-        );
-        console.log("ZIP Path:", archivePath);
-
-        const transferResponse =
-          await cvtplService.uploadWebsiteZipToCvtpl({
-            zipPath: archivePath,
-            domain: created.domain,
-            domainId: cvtplData.cvtplDomainId,
-            userId,
-            requestId: zipRequestId,
-          });
-
-        deployment = {
-          ...deployment,
-
-          deploymentStatus: "submitted",
-          lastError: null,
-
-          zipTransfer: {
-            status: "submitted",
-            requestId: zipRequestId,
-            transferredAt: new Date(),
-
-            response:
-              transferResponse?.data || null,
-
-            error: null,
-          },
-        };
-
-        console.log(
-          "CVTPL ZIP TRANSFER SUCCESS:",
-          created.domain
-        );
-      } catch (error) {
-        console.error(
-          "CVTPL ZIP TRANSFER FAILED:",
-          {
-            domain: created.domain,
-            message: error.message,
-            status: error.status || null,
-            response: error.responseData || null,
-          }
-        );
-
-        deployment = {
-          ...deployment,
-
-          deploymentStatus: "failed",
-          lastError: error.message,
-
-          zipTransfer: {
-            status: "failed",
-            requestId: zipRequestId,
-            transferredAt: null,
-
-            response:
-              error.responseData || null,
-
-            error: error.message,
-          },
-        };
-      }
     } else {
-      const transferReason =
-        !cvtplData.provisioned
-          ? "CVTPL domain provisioning is not successful"
-          : "CVTPL domain is not active yet";
+      const transferReason = cvtplData.provisioned
+        ? "Waiting for automatic CVTPL ZIP worker"
+        : "CVTPL domain provisioning is not successful";
 
       deployment = {
         ...deployment,
-
-        deploymentStatus: "not_started",
-        lastError: transferReason,
-
+        deploymentStatus: "pending",
+        lastError: null,
         zipTransfer: {
           ...(deployment.zipTransfer || {}),
-
           status: "pending",
           requestId: zipRequestId,
-
-          transferredAt: null,
-          response: null,
           error: transferReason,
+          nextRetryAt: null,
         },
       };
     }
