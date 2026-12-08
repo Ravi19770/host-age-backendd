@@ -1,3 +1,4 @@
+const authMiddleware = require("../middleware/Auth.js");
 const express = require("express");
 const { Op } = require("sequelize");
 
@@ -1621,7 +1622,10 @@ router.post("/cvtpl/provision/:domainId", async (req, res) => {
  * IMPORTANT:
  * Unknown provider statuses never count as success.
  */
-router.get("/cvtpl/operation/:domainId", async (req, res) => {
+router.get("/cvtpl/operation/:domainId", authMiddleware, async (req, res) => {
+  if (!req.user || String(req.user.role || "").toUpperCase() !== "ADMIN") {
+    return res.status(403).json({ success: false, message: "Admin access required" });
+  }
   try {
     const Domain = require("../models/domains/domains.model");
 
@@ -1718,95 +1722,25 @@ router.get("/cvtpl/operation/:domainId", async (req, res) => {
       };
     }
 
-    let deployment = domain.websiteDeployment || {};
+    const deployment = domain.websiteDeployment || {};
+    const zipStatus = String(
+      deployment.zipTransfer?.status || "pending"
+    ).toLowerCase();
+
     let transferMessage = "ZIP transfer not started";
 
-    if (
-      nextCvtpl.provisioned === true &&
-      nextCvtpl.status === "active" &&
-      !["submitted", "processing", "failed", "blocked"].includes(
-        String(deployment.zipTransfer?.status || "").toLowerCase()
-      ) &&
-      deployment.uploadStatus === "uploaded" &&
-      deployment.storagePath
-    ) {
-      const fs = require("fs");
-
-      if (!fs.existsSync(deployment.storagePath)) {
-        deployment = {
-          ...deployment,
-          deploymentStatus: "failed",
-          lastError: "Stored website ZIP file is missing",
-          zipTransfer: {
-            ...(deployment.zipTransfer || {}),
-            status: "failed",
-            error: "Stored website ZIP file is missing",
-          },
-        };
-
-        transferMessage = "Stored website ZIP file is missing";
-      } else {
-        try {
-          const zipRequestId =
-            deployment.zipTransfer?.requestId ||
-            `host-age-website-${deployment.deploymentId}`;
-
-          const transferResponse =
-            await cvtplService.uploadWebsiteZipToCvtpl({
-              zipPath: deployment.storagePath,
-              domain: domain.domain,
-              domainId: nextCvtpl.cvtplDomainId,
-              userId: domain.userId,
-              requestId: zipRequestId,
-            });
-
-          deployment = {
-            ...deployment,
-            deploymentStatus: "submitted",
-            lastError: null,
-            zipTransfer: {
-              ...(deployment.zipTransfer || {}),
-              status: "submitted",
-              requestId: zipRequestId,
-              transferredAt: new Date(),
-              response: transferResponse?.data || null,
-              error: null,
-            },
-          };
-
-          transferMessage = "Website ZIP accepted by CVTPL";
-        } catch (error) {
-          console.error("CVTPL ZIP TRANSFER FAILED:", {
-            domain: domain.domain,
-            message: error.message,
-            status: error.response?.status || error.status || null,
-          });
-
-          deployment = {
-            ...deployment,
-            deploymentStatus: "failed",
-            lastError: error.message,
-            zipTransfer: {
-              ...(deployment.zipTransfer || {}),
-              status: "failed",
-              error: error.message,
-              response: error.response?.data || null,
-            },
-          };
-
-          transferMessage = "CVTPL ZIP transfer failed";
-        }
-      }
-    } else if (nextCvtpl.status === "waiting_dns") {
+    if (nextCvtpl.status === "waiting_dns") {
       transferMessage = "Waiting for DNS configuration";
     } else if (!nextCvtpl.provisioned) {
       transferMessage = "Waiting for CVTPL domain provisioning";
-    } else if (
-      ["submitted", "failed", "blocked"].includes(
-        String(deployment.zipTransfer?.status || "").toLowerCase()
-      )
-    ) {
-      transferMessage = `ZIP transfer status: ${deployment.zipTransfer.status}`;
+    } else if (zipStatus === "submitted") {
+      transferMessage = "Website ZIP already submitted to CVTPL";
+    } else if (zipStatus === "processing") {
+      transferMessage = "Website ZIP processing";
+    } else if (zipStatus === "blocked") {
+      transferMessage = "Website ZIP transfer blocked";
+    } else if (deployment.uploadStatus === "uploaded") {
+      transferMessage = "Automatic worker will handle website ZIP submission";
     }
 
     await domain.update({
